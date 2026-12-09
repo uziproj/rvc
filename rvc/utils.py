@@ -1,7 +1,6 @@
 import os
 import gc
-import sys
-import logging
+import time
 import torch
 import librosa
 import requests
@@ -93,181 +92,139 @@ def clear_gpu_cache():
         raise
 
 
-def HF_download_file(url, output_path=None):
-    """Download file from HuggingFace with progress bar"""
-    logger.info(f"Starting download from: {url}")
+MODELS_DIR = os.path.join(os.getcwd(), "assets", "models")
 
-    try:
-        url = (
-            url.replace("/blob/", "/resolve/")
-            .replace("?download=true", "")
-            .strip()
-        )
+# Mirrors are tried in order until one of them works.
+MODEL_MIRRORS = (
+    "https://huggingface.co/buckets/R-Kentaren/Ultimate-RVC-Models/resolve",
+    "https://huggingface.co/R-Kentaren/Ultimate-RVC-Models/resolve/main",
+    "https://huggingface.co/NeoPy/Ultimate-Models/resolve/main",
+)
 
-        if output_path is None:
-            output_path = os.path.basename(url)
-        elif os.path.isdir(output_path):
-            output_path = os.path.join(output_path, os.path.basename(url))
+PREDICTOR_FILES = {
+    "rmvpe": "rmvpe.pt",
+    "rmvpe-legacy": "rmvpe.pt",
+    "djcm": "djcm.pt",
+    "fcpe": "fcpe.pt",
+    "fcpe-legacy": "fcpe_legacy.pt",
+    **{
+        f"{prefix}crepe-{size}": f"crepe_{size}.pth"
+        for prefix in ("", "mangio-")
+        for size in ("full", "large", "medium", "small", "tiny")
+    },
+}
 
-        logger.debug(f"Output path determined: {output_path}")
+EMBEDDERS = {
+    "contentvec_base",
+    "hubert_base",
+    "japanese_hubert_base",
+    "korean_hubert_base",
+    "chinese_hubert_base",
+    "portuguese_hubert_base",
+    "spin",
+}
 
-        output_dir = os.path.dirname(output_path)
-        if output_dir and not os.path.exists(output_dir):
-            logger.info(f"Creating output directory: {output_dir}")
-            os.makedirs(output_dir, exist_ok=True)
 
-        response = requests.get(url, stream=True, timeout=300)
+def _clean_url(url):
+    """Turn a HuggingFace 'blob' page link into a direct download link."""
+    url = url.strip().replace("/blob/", "/resolve/")
+    return url.split("?")[0]
 
-        if response.status_code == 200:
-            total_size = int(response.headers.get("content-length", 0))
-            filename = os.path.basename(output_path)
 
-            logger.info(
-                f"Downloading {filename} ({total_size / 1024 / 1024:.2f} MB)"
-            )
+def _download(url, path, timeout=60):
+    """Stream one URL into `path`. Raises on any HTTP or network error."""
+    with requests.get(url, stream=True, timeout=timeout, allow_redirects=True) as r:
+        r.raise_for_status()
+        total = int(r.headers.get("content-length", 0))
 
-            progress_bar = tqdm(
-                total=total_size,
-                unit="B",
-                unit_scale=True,
-                desc=filename,
-                bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
-            )
+        with open(path, "wb") as f, tqdm(
+            total=total or None,
+            unit="B",
+            unit_scale=True,
+            desc=os.path.basename(path).removesuffix(".part"),
+        ) as bar:
+            for chunk in r.iter_content(chunk_size=1024 * 1024):
+                f.write(chunk)
+                bar.update(len(chunk))
 
-            with open(output_path, "wb") as f:
-                for chunk in response.iter_content(chunk_size=10 * 1024 * 1024):
-                    if chunk:
-                        f.write(chunk)
-                        progress_bar.update(len(chunk))
+        if total and os.path.getsize(path) != total:
+            raise IOError(f"Incomplete download: got {os.path.getsize(path)} of {total} bytes")
 
-            progress_bar.close()
-            logger.info(f"Download completed: {output_path}")
-            return output_path
 
-        else:
-            error_msg = f"Failed to download. Status Code: {response.status_code}"
-            logger.error(error_msg)
-            raise ValueError(error_msg)
+def HF_download_file(url, output_path=None, retries=3):
+    """Download a file and return its path.
 
-    except requests.exceptions.Timeout:
-        logger.error(f"Download timeout for URL: {url}")
-        raise
-    except Exception as e:
-        logger.error(f"Download failed: {e}")
-        raise
+    `url` can be a single URL or a list of mirror URLs. Each URL is tried up to
+    `retries` times. The file is written to a temporary `.part` file and only
+    renamed when complete, so a failed download never leaves a broken file behind.
+    """
+    urls = [_clean_url(u) for u in ([url] if isinstance(url, str) else url)]
+
+    if output_path is None:
+        output_path = os.path.basename(urls[0])
+    elif os.path.isdir(output_path):
+        output_path = os.path.join(output_path, os.path.basename(urls[0]))
+
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    part_path = output_path + ".part"
+    last_error = None
+
+    for u in urls:
+        for attempt in range(1, retries + 1):
+            logger.info(f"Downloading {u} (attempt {attempt}/{retries})")
+            try:
+                _download(u, part_path)
+                os.replace(part_path, output_path)
+                logger.info(f"Saved to {output_path}")
+                return output_path
+            except requests.HTTPError as e:
+                last_error = e
+                logger.warning(f"HTTP error: {e}")
+                if e.response is not None and e.response.status_code < 500:
+                    break  # 4xx will not fix itself, go to the next mirror
+            except (requests.RequestException, IOError) as e:
+                last_error = e
+                logger.warning(f"Download failed: {e}")
+                time.sleep(2 * attempt)
+            finally:
+                if os.path.exists(part_path):
+                    os.remove(part_path)
+
+    raise RuntimeError(f"Could not download {os.path.basename(output_path)}: {last_error}")
+
+
+def _ensure_model(filename, folder):
+    """Download `folder/filename` into the models directory if it is missing."""
+    path = os.path.join(MODELS_DIR, filename)
+    if os.path.exists(path):
+        return path
+
+    logger.info(f"Model not found, downloading: {filename}")
+    urls = [f"{mirror}/{folder}/{filename}" for mirror in MODEL_MIRRORS]
+    return HF_download_file(urls, path)
 
 
 def check_predictors(method):
-    """Check and download predictor models if needed"""
-    logger.debug(f"Checking predictor for method: {method}")
+    """Download the pitch predictor models needed by `method`.
 
-    def download(predictors):
-        PREDICTOR_MODEL = os.path.join(os.getcwd(), "assets", "models", predictors)
-        logger.debug(f"Predictor model path: {PREDICTOR_MODEL}")
-
-        if not os.path.exists(PREDICTOR_MODEL):
-            logger.info(f"Predictor model not found, downloading: {predictors}")
-
-            predictor_dir = os.path.dirname(PREDICTOR_MODEL)
-            if predictor_dir and not os.path.exists(predictor_dir):
-                logger.info(f"Creating predictor directory: {predictor_dir}")
-                os.makedirs(predictor_dir, exist_ok=True)
-
-            download_url = os.path.join(
-                "https://huggingface.co/buckets/R-Kentaren/Ultimate-RVC-Models/resolve/predictors/",
-                predictors,
-            )
-            HF_download_file(download_url, PREDICTOR_MODEL)
-        else:
-            logger.debug(f"Predictor model already exists: {PREDICTOR_MODEL}")
-
-    model_dict = {
-        **dict.fromkeys(["rmvpe", "rmvpe-legacy"], "rmvpe.pt"),
-        **dict.fromkeys(["djcm"], "djcm.pt"),
-        **dict.fromkeys(["fcpe"], "fcpe.pt"),
-        **dict.fromkeys(["fcpe-legacy"], "fcpe_legacy.pt"),
-        **dict.fromkeys(["crepe-full", "mangio-crepe-full"], "crepe_full.pth"),
-        **dict.fromkeys(["crepe-large", "mangio-crepe-large"], "crepe_large.pth"),
-        **dict.fromkeys(["crepe-medium", "mangio-crepe-medium"], "crepe_medium.pth"),
-        **dict.fromkeys(["crepe-small", "mangio-crepe-small"], "crepe_small.pth"),
-        **dict.fromkeys(["crepe-tiny", "mangio-crepe-tiny"], "crepe_tiny.pth"),
-    }
-
+    Supports plain names ("rmvpe"), "a+b" and "hybrid[a+b]".
+    """
     if method.startswith("hybrid[") and method.endswith("]"):
-        hybrid_methods = method[7:-1].split("+")
-        logger.info(f"Hybrid method detected: {method}, components: {hybrid_methods}")
+        method = method[7:-1]
 
-        for hybrid_method in hybrid_methods:
-            if hybrid_method in model_dict:
-                model_file = model_dict[hybrid_method]
-                logger.info(
-                    f"Downloading hybrid component: {hybrid_method} -> {model_file}"
-                )
-                download(model_file)
-            else:
-                logger.warning(
-                    f"No predictor model mapping found for hybrid component: {hybrid_method}"
-                )
-
-    elif method in model_dict:
-        model_file = model_dict[method]
-        logger.info(f"Found predictor model mapping: {method} -> {model_file}")
-        download(model_file)
-
-    elif "+" in method:
-        logger.info(f"Detected method with '+' separator: {method}")
-        individual_methods = method.split("+")
-
-        for individual_method in individual_methods:
-            if individual_method in model_dict:
-                model_file = model_dict[individual_method]
-                logger.info(
-                    f"Downloading component: {individual_method} -> {model_file}"
-                )
-                download(model_file)
-            else:
-                logger.warning(
-                    f"No predictor model mapping found for component: {individual_method}"
-                )
-
-    else:
-        logger.warning(f"No predictor model mapping found for method: {method}")
+    for name in method.split("+"):
+        if name in PREDICTOR_FILES:
+            _ensure_model(PREDICTOR_FILES[name], "predictors")
+        else:
+            logger.warning(f"No predictor model found for: {name}")
 
 
 def check_embedders(hubert):
-    """Check and download embedder models if needed"""
-    logger.debug(f"Checking embedder: {hubert}")
-
-    if hubert in [
-        "contentvec_base",
-        "hubert_base",
-        "japanese_hubert_base",
-        "korean_hubert_base",
-        "chinese_hubert_base",
-        "portuguese_hubert_base",
-        "spin",
-    ]:
-        hubert_file = hubert + ".pt"
-        HUBERT_PATH = os.path.join(os.getcwd(), "assets", "models", hubert_file)
-        logger.debug(f"Hubert model path: {HUBERT_PATH}")
-
-        if not os.path.exists(HUBERT_PATH):
-            logger.info(f"Hubert model not found, downloading: {hubert_file}")
-
-            hubert_dir = os.path.dirname(HUBERT_PATH)
-            if hubert_dir and not os.path.exists(hubert_dir):
-                logger.info(f"Creating hubert directory: {hubert_dir}")
-                os.makedirs(hubert_dir, exist_ok=True)
-
-            download_url = os.path.join(
-                "https://huggingface.co/buckets/R-Kentaren/Ultimate-RVC-Models/resolve/embedders/fairseq/",
-                hubert_file,
-            )
-            HF_download_file(download_url, HUBERT_PATH)
-        else:
-            logger.debug(f"Hubert model already exists: {HUBERT_PATH}")
+    """Download the embedder model if it is a known one."""
+    if hubert in EMBEDDERS:
+        _ensure_model(hubert + ".pt", "embedders/fairseq")
     else:
-        logger.debug(f"Hubert model {hubert} does not require download")
+        logger.debug(f"Embedder {hubert} does not need a download")
 
 
 def load_audio(
