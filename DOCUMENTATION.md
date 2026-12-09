@@ -24,7 +24,7 @@ RVC (Retrieval-based Voice Conversion) is a simple, high-quality voice conversio
 ## Installation
 
 ### Prerequisites
-- Python 3.10, 3.11, or 3.12
+- Python 3.10, 3.11, 3.12, or 3.13
 - FFmpeg installed on your system
 
 ### Installation Methods
@@ -50,7 +50,7 @@ pip install -e .
 - Audio: Microphone for input, speakers/headphones for output
 
 ### Software Requirements
-- Python 3.10-3.12
+- Python 3.10-3.13
 - FFmpeg (for audio processing)
 - Compatible GPU (optional, for accelerated processing)
 
@@ -72,7 +72,7 @@ pip install -e .
 ## Python and NumPy Compatibility
 
 ### Supported Python Versions
-This project officially supports Python versions 3.10, 3.11, and 3.12. The code has been tested and verified to work correctly across all these versions.
+This project officially supports Python versions 3.10, 3.11, 3.12, and 3.13. The code has been tested and verified to work correctly across all these versions.
 
 ### NumPy Compatibility
 The project has been updated to be compatible with newer NumPy versions (2.0+), resolving compatibility issues that previously existed with Python 3.11+ installations. Key improvements include:
@@ -994,6 +994,11 @@ These bugs were discovered while auditing the package for v0.1.1. They prevented
 - **File**: `rvc/infer/infer.py`
 - **Description**: The same ~20 parameters were written out in `convert`, `convert_batch` and `infer_main`. `convert_audio` called `index_path.strip()` and crashed when no index was given. Batch mode also re-converted `*_output` files from earlier runs.
 - **Fix**: One `DEFAULT_OPTIONS` dict, options passed as `**kwargs` (unknown names raise `TypeError`), `index_path or ""`, and batch mode skips old results.
+
+#### BUG 43: Install fails on Python 3.13 (Google Colab)
+- **Files**: `pyproject.toml`, `requirements.txt`
+- **Description**: `requires-python = ">=3.10,<3.13"` made `pip install` stop with `Package 'rvc' requires a different Python: 3.13.x not in '<3.13,>=3.10'`. The dependency `ffmpy==0.3.1` was also pinned to a very old version.
+- **Fix**: Allowed Python 3.10-3.13 and relaxed the pin to `ffmpy>=0.3.1`. The full dependency set resolves with Python 3.13 wheels, and the code does not use any stdlib module removed in 3.13.
 
 ## Troubleshooting
 

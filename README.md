@@ -5,7 +5,7 @@
 A simple, high-quality voice conversion tool focused on simplicity and ease of use.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/uziproj/rvc/blob/main/colab/rvc_demo.ipynb)
-[![Python 3.10-3.12](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
+[![Python 3.10-3.13](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 </div>
@@ -119,7 +119,7 @@ rvc = RVClass(config=config, pth_path="model.pth")
 
 ## Installation
 
-**Requires Python 3.10-3.12 and FFmpeg installed**
+**Requires Python 3.10-3.13 and FFmpeg installed**
 
 ### Option 1: Install from Git (Recommended)
 ```bash
@@ -135,7 +135,7 @@ pip install -e .
 
 ### Python Version Compatibility
 
-This project supports Python 3.10, 3.11, and 3.12. The code has been updated to be compatible with newer numpy versions (2.0+) which resolves compatibility issues that previously existed with Python 3.11+ installations.
+This project supports Python 3.10, 3.11, 3.12, and 3.13. The code has been updated to be compatible with newer numpy versions (2.0+) which resolves compatibility issues that previously existed with Python 3.11+ installations.
 
 ### Platform-Specific Notes
 
