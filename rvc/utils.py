@@ -181,8 +181,9 @@ def check_predictors(method):
                 os.makedirs(predictor_dir, exist_ok=True)
             
             # Download the model
+            
             download_url = os.path.join(
-                "https://huggingface.co/NeoPy/Ultimate-Models/resolve/main/predictors/", 
+                "https://huggingface.co/buckets/R-Kentaren/Ultimate-RVC-Models/resolve/main/predictors/", 
                 predictors
             )
             HF_download_file(download_url, PREDICTOR_MODEL)
@@ -263,7 +264,7 @@ def check_embedders(hubert):
             
             # Download the model
             download_url = os.path.join(
-                "https://huggingface.co/NeoPy/Ultimate-Models/resolve/main/embedders/fairseq/", 
+                "https://huggingface.co/buckets/R-Kentaren/Ultimate-RVC-Models/resolve/main/embedders/fairseq/", 
                 hubert_file
             )
             HF_download_file(download_url, HUBERT_PATH)
