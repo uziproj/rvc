@@ -8,6 +8,7 @@
 - [Features](#features)
 - [Command-Line Interface](#command-line-interface)
 - [Python API](#python-api)
+- [Model Downloads](#model-downloads)
 - [Google Colab](#google-colab)
 - [REST API](#rest-api)
 - [Architecture](#architecture)
@@ -245,71 +246,55 @@ from rvc.api.app import app, main as api_main
 
 ### Class-based inference (recommended)
 
-`RVClass` is the cleanest way to use the library — load the model once in
-the constructor, then call `.run()` as many times as you need. Single-file
-vs. batch conversion is auto-detected from the `input_path` argument.
+`RVClass` loads the model once in the constructor. Call `.run()` as many times as
+you like. A file or a folder is detected automatically from `input_path`.
 
-`f0_method` and `embedder_model` are **not** parameters of `RVClass.__init__()`
-or `rvc.run()` — they come from `Config` (single source of truth). You can
-still override them per-call by passing them explicitly.
+`f0_method` and `embedder_model` are **not** parameters of `RVClass(...)`. They come
+from `Config` and can be overridden per call.
 
 ```python
 from rvc import Config, RVClass
 
-# f0_method and embedder_model are set ONCE here in Config
 config = Config(embedder_model="contentvec_base", f0_method="rmvpe")
 
-# RVClass inherits them — no need to repeat
-with RVClass(config=config, pth_path="model.pth") as rvc:
-    # Single file — only per-conversion params here
-    rvc.run(input_path="input.wav", output_path="output.wav", pitch=12)
+with RVClass(config, "model.pth") as rvc:
+    rvc.run("input.wav", "output.wav", pitch=12)                    # one file
+    rvc.run("./audio_folder", pitch=12)                             # whole folder
+    rvc.run("tricky.wav", "out.wav", f0_method="crepe-large")       # override for one call
 
-    # Batch (auto-detected from directory input)
-    rvc.run(input_path="./audio_folder", pitch=12)
-
-    # Override f0_method for a single call only
-    rvc.run(input_path="tricky.wav", output_path="tricky_out.wav",
-            pitch=12, f0_method="crepe-large")
-
-    # Or call the specific methods directly:
-    rvc.convert(input_path="in.wav", output_path="out.wav", pitch=12)
-    rvc.convert_batch(input_dir="./audio_folder", pitch=12)
+    # Or call the specific methods:
+    rvc.convert("in.wav", "out.wav", pitch=12)
+    rvc.convert_batch("./audio_folder", pitch=12)
 ```
 
-The `with` statement (context manager) ensures GPU memory is released when
-you're done. If you don't use `with`, call `rvc.cleanup()` manually when
-finished.
+The `with` block releases GPU memory when you are done. Without it, call `rvc.cleanup()`.
 
 #### `RVClass` API reference
 
 | Method | Description |
 |--------|-------------|
-| `RVClass(config, pth_path, sid=0, log_level=None)` | Load the voice model into memory. `f0_method` and `embedder_model` are inherited from `config`. |
-| `rvc.run(input_path, output_path="./output.wav", **kwargs)` | Auto-dispatch: batch if `input_path` is a directory, else single |
-| `rvc.convert(input_path, output_path="./output.wav", **kwargs)` | Single-file conversion |
-| `rvc.convert_batch(input_dir, **kwargs)` | Batch conversion of every audio file in `input_dir` |
+| `RVClass(config, pth_path, sid=0, log_level=None)` | Load the voice model. Raises `FileNotFoundError` if `pth_path` is not a `.pth` file. |
+| `rvc.run(input_path, output_path="./output.wav", **options)` | Folder if `input_path` is a directory, otherwise a single file |
+| `rvc.convert(input_path, output_path="./output.wav", **options)` | Convert one file. Returns `False` if the input does not exist. |
+| `rvc.convert_batch(input_dir, **options)` | Convert every audio file in `input_dir`. Results are saved as `<name>_output.<export_format>` in the same folder. Old `*_output` files are skipped. |
 | `rvc.cleanup()` | Free GPU memory |
-| `with RVClass(...) as rvc:` | Context-manager form — auto-cleanup on exit |
+| `with RVClass(...) as rvc:` | Same as above, called automatically on exit |
 
-**Parameters inherited from `Config`** (set once, not repeated per call):
-- `f0_method` — F0 extraction method (default: `"rmvpe"`)
-- `embedder_model` — Voice embedder model (default: `"contentvec_base"`)
+**Options** (keyword arguments for `run`, `convert` and `convert_batch`; the defaults live in `rvc.infer.infer.DEFAULT_OPTIONS`):
 
-**Per-call parameters** (can be passed to `.run()`, `.convert()`, `.convert_batch()`):
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
+| Option | Default | Description |
+|--------|---------|-------------|
 | `pitch` | `0` | Pitch shift in semitones |
 | `filter_radius` | `3` | Filter radius for pitch extraction |
 | `index_rate` | `0.5` | Feature retrieval ratio |
-| `volume_envelope` | `1.0` | Volume envelope ratio |
+| `volume_envelope` | `1` | Volume envelope ratio |
 | `protect` | `0.5` | Protect voiceless consonants |
 | `hop_length` | `64` | Hop length for pitch extraction |
 | `index_path` | `None` | Path to `.index` file |
 | `export_format` | `"wav"` | Output format (wav, flac, mp3, ogg) |
-| `resample_sr` | `0` | Resample sample rate (0 = disabled) |
+| `resample_sr` | `0` | Output sample rate (0 = keep) |
 | `f0_autotune` | `False` | Enable F0 autotune |
-| `f0_autotune_strength` | `1.0` | Autotune strength (0.0–1.0) |
+| `f0_autotune_strength` | `1` | Autotune strength (0.0–1.0) |
 | `split_audio` | `False` | Split audio into chunks |
 | `clean_audio` | `False` | Apply noise reduction |
 | `clean_strength` | `0.7` | Noise reduction strength |
@@ -318,14 +303,15 @@ finished.
 | `formant_timbre` | `0.8` | Formant timbre |
 | `proposal_pitch` | `False` | Enable proposal pitch |
 | `proposal_pitch_threshold` | `255.0` | Proposal pitch threshold |
-| `f0_method` | `None` | Override F0 method for this call only |
-| `embedder_model` | `None` | Override embedder model for this call only |
+| `f0_method` | from `Config` | Override the F0 method for this call |
+| `embedder_model` | from `Config` | Override the embedder for this call |
+
+Any other keyword raises `TypeError` (for example `pich=3`).
 
 ### Function-based inference (backwards-compatible)
 
-The original functional API still works — `run_inference_script` /
-`infer_main` are now thin wrappers that instantiate `RVClass` and call
-`.run()` internally:
+`run_inference_script` / `infer_main` load the model, convert, and free it again in one call.
+Use `RVClass` when you convert more than one file.
 
 ```python
 from rvc import Config, run_inference_script
@@ -334,11 +320,10 @@ config = Config(embedder_model="contentvec_base", f0_method="rmvpe")
 
 run_inference_script(
     config=config,
+    pth_path="model.pth",
     input_path="input.wav",
     output_path="output.wav",
-    pth_path="model.pth",
     pitch=12,
-    f0_method="rmvpe",
 )
 ```
 
@@ -368,6 +353,27 @@ converter.convert_audio(
     export_format="wav",
 )
 ```
+
+### Model Downloads
+
+Predictor and embedder models are downloaded automatically into `assets/models/`
+the first time they are needed (`check_predictors`, `check_embedders`). The
+downloader (`HF_download_file`) is also available for your own files:
+
+```python
+from rvc import HF_download_file
+
+# One URL
+HF_download_file("https://huggingface.co/user/repo/resolve/main/model.pth", "./models/")
+
+# Several mirrors: the next one is tried when the previous one fails
+HF_download_file(["https://mirror-a/model.pth", "https://mirror-b/model.pth"], "./models/model.pth")
+```
+
+- Each URL is tried up to `retries` times (default 3). 4xx errors skip straight to the next mirror.
+- Data is written to `<file>.part` and renamed only when the download is complete, so an interrupted download never leaves a broken file.
+- `/blob/` links and `?download=true` are converted to direct links.
+- Raises `RuntimeError` with the last error if every URL fails.
 
 ### Pitch Extraction
 ```python
@@ -487,11 +493,9 @@ A ready-to-run Colab notebook is available for quick testing without local insta
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/uziproj/rvc/blob/main/colab/rvc_demo.ipynb)
 
-The notebook includes:
-- Automatic installation of RVC and dependencies
-- Model download from HuggingFace
-- Simple voice conversion demo
-- Batch processing example
+The notebook has five steps: install, download a model (a `.zip` or `.pth` link), provide input audio
+(upload or URL), convert with `RVClass`, then play and download the result. To convert several files,
+pass a folder to `rvc.run(...)`.
 
 ## REST API
 
@@ -975,6 +979,21 @@ These bugs were discovered while auditing the package for v0.1.1. They prevented
       rvc.run(input_path="tricky.wav", f0_method="crepe-large")
 
   This makes `Config` the single source of truth and eliminates the triple-redundancy.
+
+#### BUG 40: Failed downloads left corrupt model files behind
+- **File**: `rvc/utils.py`
+- **Description**: `HF_download_file` wrote straight to the final path. If the download stopped halfway, the partial file stayed on disk, and `check_predictors` / `check_embedders` treated it as installed on the next run. It also never retried and did not check the HTTP status of redirects properly.
+- **Fix**: Downloads go to `<file>.part` and are renamed when complete (size is checked against `Content-Length`). Added retries and mirror fallback, and the `.part` file is always removed on failure.
+
+#### BUG 41: Model URLs broken on Windows
+- **File**: `rvc/utils.py`
+- **Description**: Download URLs were built with `os.path.join`, which uses `\` on Windows.
+- **Fix**: URLs are built with string formatting. The predictor and embedder logic was merged into a small `_ensure_model` helper.
+
+#### BUG 42: `RVClass` repeated every option three times, and crashed without an index
+- **File**: `rvc/infer/infer.py`
+- **Description**: The same ~20 parameters were written out in `convert`, `convert_batch` and `infer_main`. `convert_audio` called `index_path.strip()` and crashed when no index was given. Batch mode also re-converted `*_output` files from earlier runs.
+- **Fix**: One `DEFAULT_OPTIONS` dict, options passed as `**kwargs` (unknown names raise `TypeError`), `index_path or ""`, and batch mode skips old results.
 
 ## Troubleshooting
 

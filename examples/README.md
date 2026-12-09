@@ -50,19 +50,13 @@ python examples/api_client.py input.wav /path/to/model.pth output.wav --pitch 12
 ```python
 from rvc import Config, RVClass
 
-# Set f0_method + embedder_model ONCE on Config — single source of truth
+# f0_method and embedder_model are set once on Config
 config = Config(embedder_model="contentvec_base", f0_method="rmvpe")
 
-# RVClass inherits them — no need to repeat
-with RVClass(config=config, pth_path="model.pth") as rvc:
-    # Only per-conversion params here
-    rvc.run(input_path="in.wav", output_path="out.wav", pitch=12)
-
-    # Batch (auto-detected from directory input)
-    rvc.run(input_path="./audio_folder", pitch=12)
-
-    # Override f0_method for a single call only
-    rvc.run(input_path="tricky.wav", f0_method="crepe-large", pitch=12)
+with RVClass(config, "model.pth") as rvc:
+    rvc.run("in.wav", "out.wav", pitch=12)                  # one file
+    rvc.run("./audio_folder", pitch=12)                     # whole folder
+    rvc.run("tricky.wav", "out.wav", f0_method="crepe-large")  # override for one call
 ```
 
 See [`infer.py`](./infer.py) for the simplest end-to-end example.

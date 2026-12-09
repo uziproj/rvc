@@ -54,25 +54,20 @@ to use the library.
 from rvc import Config, RVClass
 
 # f0_method and embedder_model are set ONCE here in Config
-# log_level: 'debug' | 'info' | 'warning' | 'error' | 'critical' (default: 'info')
-config = Config(embedder_model="contentvec_base", f0_method="rmvpe", log_level="info")
+config = Config(embedder_model="contentvec_base", f0_method="rmvpe")
 
-# RVClass inherits f0_method + embedder_model from Config — no need to repeat
-rvc = RVClass(config=config, pth_path="model.pth")
-
-# Single file — only per-conversion params (pitch, etc.) here
-rvc.run(input_path="input.wav", output_path="output.wav", pitch=12)
-
-# Batch (auto-detected when input is a directory)
-rvc.run(input_path="./audio_folder", pitch=12)
-
-# Override f0_method for a single call (e.g. try CREPE on one file)
-rvc.run(input_path="tricky.wav", output_path="tricky_out.wav", pitch=12, f0_method="crepe-large")
+# The model is loaded once and reused. The `with` block frees GPU memory at the end.
+with RVClass(config, "model.pth") as rvc:
+    rvc.run("input.wav", "output.wav", pitch=12)          # one file
+    rvc.run("./audio_folder", pitch=12)                   # whole folder
+    rvc.run("tricky.wav", "out.wav", f0_method="crepe-large")  # override for one call
 ```
 
-Note: `f0_method` and `embedder_model` are **not** in `RVClass.__init__()` or
-`rvc.run()` — they come from `Config`. You can still override them per-call
-by passing them explicitly (as shown above with `f0_method="crepe-large"`).
+Every conversion option (`pitch`, `index_path`, `index_rate`, `protect`, `clean_audio`, ...)
+is a plain keyword argument. A misspelled option raises `TypeError` instead of being ignored.
+`f0_method` and `embedder_model` come from `Config` unless you pass them explicitly.
+Batch results are saved next to the originals as `<name>_output.<format>`.
+See [DOCUMENTATION.md](DOCUMENTATION.md#class-based-inference-recommended) for the full option list.
 
 **Logging control:**
 
@@ -311,7 +306,13 @@ For full request/response schemas, see the interactive docs at `/docs`.
 - Specify the index path with the `-idx` option (recommended for better voice quality)
 
 **Model Download:**
-Predictor and embedder models are automatically downloaded from HuggingFace. When using the Python API, models are preloaded at `Config()` initialization for faster first inference. The CLI and API server also preload models at startup.
+Predictor and embedder models are downloaded automatically from HuggingFace the first time they are needed. Downloads are retried, fall back to mirror URLs, and are written to a temporary `.part` file, so an interrupted download never leaves a broken model behind. You can also use the downloader yourself:
+
+```python
+from rvc import HF_download_file
+
+HF_download_file("https://huggingface.co/user/model/resolve/main/model.zip", "./models/")
+```
 
 **Note:** Pre-trained RVC models (.pth files) can be downloaded from various sources. Ensure you have the right to use any model before converting audio with it.
 
@@ -337,6 +338,14 @@ The following bugs have been identified and fixed in this repository:
 - **GELU Activation**: `gelu_accurate()` returned `None` on all calls after the first
 - **Fairseq Assertion**: `assert src_len, key_bsz == value.shape[:2]` was parsed as a tuple assertion (always True)
 - **Cross-Attention**: `SelfAttention.forward()` left `out` undefined when `cross_attend=True`
+
+### Downloader & API Cleanup
+- **Broken model files after a failed download**: a half-downloaded file was kept and treated as installed on the next run — downloads now go to a `.part` file and are renamed only when complete
+- **Windows download URLs**: URLs were built with `os.path.join` (backslashes on Windows) — now plain string formatting
+- **No retry / mirror fallback**: a single HTTP error stopped the download — now retried and tried against mirror URLs
+- **Duplicated options in `RVClass`**: the same ~20 parameters were repeated in three places — now one `DEFAULT_OPTIONS` dict; misspelled options raise `TypeError`
+- **`index_path=None` crash**: converting without an index file failed inside `convert_audio`
+- **Batch mode re-converted old results**: `*_output` files from earlier runs are now skipped
 
 ### Packaging & Documentation Fixes (v0.1.1)
 - **Package imports broken**: `rvc/__init__.py` used `from infer.cli import ...` instead of `from rvc.infer.cli import ...` — `import rvc` raised `ModuleNotFoundError`
