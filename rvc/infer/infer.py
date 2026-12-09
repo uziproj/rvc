@@ -28,298 +28,17 @@ _AUDIO_EXTS = ("wav", "mp3", "flac", "ogg", "opus", "m4a", "mp4",
                "aac", "alac", "wma", "aiff", "webm", "ac3")
 
 
-class RVClass:
-    """High-level RVC inference interface.
-
-    Wraps the lower-level :class:`VoiceConverter` so user code can stay short:
-
-        from rvc import Config, RVClass
-
-        # f0_method and embedder_model are set ONCE here in Config
-        config = Config(embedder_model="contentvec_base", f0_method="rmvpe")
-
-        # RVClass inherits them — no need to repeat
-        rvc = RVClass(config=config, pth_path="model.pth")
-
-        # rvc.run() also inherits — only per-conversion params (pitch, etc.) here
-        rvc.run(input_path="in.wav", output_path="out.wav", pitch=12)
-        rvc.run(input_path="./audio_folder", pitch=12)  # auto batch
-
-    The model is loaded once at ``__init__`` and reused for every call to
-    :meth:`convert`, :meth:`convert_batch`, or :meth:`run`.
-
-    ``f0_method`` and ``embedder_model`` can still be overridden per-call
-    (e.g. ``rvc.run(input_path="in.wav", f0_method="crepe-large")``) — pass
-    ``None`` (the default) to inherit from :class:`Config`.
-    """
-
-    def __init__(
-        self,
-        config,
-        pth_path,
-        sid=0,
-        log_level=None,
-    ):
-        """Initialize the converter and load the voice model.
-
-        Args:
-            config: A :class:`rvc.lib.config.Config` instance. Hubert and
-                RMVPE models are expected to be preloaded there.
-                ``config.f0_method`` and ``config.embedder_model`` are
-                inherited as the defaults for every conversion.
-            pth_path: Path to the ``.pth`` voice model file.
-            sid: Speaker ID (for multi-speaker models).
-            log_level: Optional override for the log level. Accepts
-                ``"debug"``, ``"info"``, ``"warning"``, ``"error"``,
-                ``"critical"``, or a ``logging`` level integer. If
-                ``None``, inherits whatever was set on ``config``.
-        """
-        # Apply log level override before any heavy work starts
-        if log_level is not None:
-            from rvc.lib.logging import set_log_level
-            set_log_level(log_level)
-
-        from rvc.lib.logging import get_logger
-        self._logger = get_logger("RVClass")
-
-        # Inherit f0_method and embedder_model from Config — single source
-        # of truth. Users who want to change them should either rebuild
-        # Config or override per-call via rvc.run(f0_method=...).
-        self.f0_method = config.f0_method
-        self.embedder_model = config.embedder_model
-
-        check_predictors(self.f0_method)
-        check_embedders(self.embedder_model)
-
-        if not pth_path or not os.path.exists(pth_path) \
-                or os.path.isdir(pth_path) or not pth_path.endswith(".pth"):
-            raise FileNotFoundError(
-                f"[ERROR] Please enter a valid model path (.pth): {pth_path!r}"
-            )
-
-        self.config = config
-        self.pth_path = pth_path
-        self.sid = sid
-
-        self._logger.info(f"Loading voice model: {pth_path}")
-        # VoiceConverter handles the actual model loading + inference.
-        self._converter = VoiceConverter(config, pth_path, sid)
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-    def convert(
-        self,
-        input_path,
-        output_path="./output.wav",
-        pitch=0,
-        filter_radius=3,
-        index_rate=0.5,
-        volume_envelope=1,
-        protect=0.5,
-        hop_length=64,
-        f0_method=None,
-        index_path=None,
-        export_format="wav",
-        embedder_model=None,
-        resample_sr=0,
-        f0_autotune=False,
-        f0_autotune_strength=1,
-        split_audio=False,
-        clean_audio=False,
-        clean_strength=0.7,
-        formant_shifting=False,
-        formant_qfrency=0.8,
-        formant_timbre=0.8,
-        proposal_pitch=False,
-        proposal_pitch_threshold=255.0,
-    ):
-        """Convert a single audio file.
-
-        ``f0_method`` and ``embedder_model`` default to ``None``, which
-        means "inherit from :class:`Config`". Pass a value explicitly to
-        override for this call only.
-        """
-        # Fall back to Config's values (set at RVClass.__init__)
-        f0_method = f0_method or self.f0_method
-        embedder_model = embedder_model or self.embedder_model
-
-        if not os.path.exists(input_path):
-            self._logger.warning(f"Input file not found: {input_path}")
-            return False
-
-        check_predictors(f0_method)
-        check_embedders(embedder_model)
-
-        self._logger.info(f"Converting '{input_path}' -> '{output_path}'")
-        if os.path.exists(output_path):
-            os.remove(output_path)
-
-        self._converter.convert_audio(
-            audio_input_path=input_path,
-            audio_output_path=output_path,
-            index_path=index_path,
-            embedder_model=embedder_model,
-            pitch=pitch,
-            f0_method=f0_method,
-            index_rate=index_rate,
-            volume_envelope=volume_envelope,
-            protect=protect,
-            hop_length=hop_length,
-            filter_radius=filter_radius,
-            export_format=export_format,
-            resample_sr=resample_sr,
-            f0_autotune=f0_autotune,
-            f0_autotune_strength=f0_autotune_strength,
-            split_audio=split_audio,
-            clean_audio=clean_audio,
-            clean_strength=clean_strength,
-            formant_shifting=formant_shifting,
-            formant_qfrency=formant_qfrency,
-            formant_timbre=formant_timbre,
-            proposal_pitch=proposal_pitch,
-            proposal_pitch_threshold=proposal_pitch_threshold,
-        )
-
-        self._logger.info("Conversion complete.")
-        return True
-
-    def convert_batch(
-        self,
-        input_dir,
-        pitch=0,
-        filter_radius=3,
-        index_rate=0.5,
-        volume_envelope=1,
-        protect=0.5,
-        hop_length=64,
-        f0_method=None,
-        index_path=None,
-        export_format="wav",
-        embedder_model=None,
-        resample_sr=0,
-        f0_autotune=False,
-        f0_autotune_strength=1,
-        split_audio=False,
-        clean_audio=False,
-        clean_strength=0.7,
-        formant_shifting=False,
-        formant_qfrency=0.8,
-        formant_timbre=0.8,
-        proposal_pitch=False,
-        proposal_pitch_threshold=255.0,
-    ):
-        """Batch-convert every audio file in a directory.
-
-        ``f0_method`` and ``embedder_model`` default to ``None``, which
-        means "inherit from :class:`Config`".
-        """
-        # Fall back to Config's values
-        f0_method = f0_method or self.f0_method
-        embedder_model = embedder_model or self.embedder_model
-
-        self._logger.info(f"Batch conversion from: {input_dir}")
-        audio_files = [
-            f for f in os.listdir(input_dir)
-            if f.lower().endswith(_AUDIO_EXTS)
-        ]
-
-        if not audio_files:
-            self._logger.warning("No audio files found.")
-            return False
-
-        self._logger.info(f"Found {len(audio_files)} audio files for conversion.")
-
-        check_predictors(f0_method)
-        check_embedders(embedder_model)
-
-        for audio in audio_files:
-            audio_path = os.path.join(input_dir, audio)
-            output_audio = os.path.join(
-                input_dir,
-                os.path.splitext(audio)[0] + f"_output.{export_format}",
-            )
-
-            self._logger.info(f"Converting '{audio_path}'...")
-            if os.path.exists(output_audio):
-                os.remove(output_audio)
-
-            self._converter.convert_audio(
-                audio_input_path=audio_path,
-                audio_output_path=output_audio,
-                index_path=index_path,
-                embedder_model=embedder_model,
-                pitch=pitch,
-                f0_method=f0_method,
-                index_rate=index_rate,
-                volume_envelope=volume_envelope,
-                protect=protect,
-                hop_length=hop_length,
-                filter_radius=filter_radius,
-                export_format=export_format,
-                resample_sr=resample_sr,
-                f0_autotune=f0_autotune,
-                f0_autotune_strength=f0_autotune_strength,
-                split_audio=split_audio,
-                clean_audio=clean_audio,
-                clean_strength=clean_strength,
-                formant_shifting=formant_shifting,
-                formant_qfrency=formant_qfrency,
-                formant_timbre=formant_timbre,
-                proposal_pitch=proposal_pitch,
-                proposal_pitch_threshold=proposal_pitch_threshold,
-            )
-
-        self._logger.info("Batch conversion complete.")
-        return True
-
-    def run(self, input_path, output_path="./output.wav", **kwargs):
-        """Auto-dispatch: batch if ``input_path`` is a directory, else single.
-
-        ``f0_method`` and ``embedder_model`` are NOT in this signature —
-        they're inherited from :class:`Config`. To override per-call, pass
-        them as kwargs:
-
-            rvc.run(input_path="in.wav", f0_method="crepe-large")
-        """
-        if os.path.isdir(input_path):
-            # batch mode ignores output_path (per-file outputs go into input dir)
-            return self.convert_batch(input_dir=input_path, **kwargs)
-        return self.convert(input_path=input_path, output_path=output_path, **kwargs)
-
-    # ------------------------------------------------------------------
-    # Cleanup / context-manager support
-    # ------------------------------------------------------------------
-    def cleanup(self):
-        """Release GPU memory and clear internal state."""
-        self._converter.cleanup()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self.cleanup()
-        return False
-
-
-# ---------------------------------------------------------------------------
-# Backwards-compatible functional API
-# ---------------------------------------------------------------------------
-def infer_main(
-    config,
+# Per-conversion options and their defaults. `f0_method` and `embedder_model`
+# are not listed: they come from Config unless passed explicitly.
+DEFAULT_OPTIONS = dict(
     pitch=0,
     filter_radius=3,
     index_rate=0.5,
     volume_envelope=1,
     protect=0.5,
     hop_length=64,
-    f0_method=None,
-    input_path=None,
-    output_path="./output.wav",
-    pth_path=None,
     index_path=None,
     export_format="wav",
-    embedder_model=None,
     resample_sr=0,
     f0_autotune=False,
     f0_autotune_strength=1,
@@ -331,55 +50,130 @@ def infer_main(
     formant_timbre=0.8,
     proposal_pitch=False,
     proposal_pitch_threshold=255.0,
-):
-    """One-shot inference entry point (function-style wrapper around RVClass).
+)
 
-    Maintained for backwards compatibility — new code should prefer
-    instantiating :class:`RVClass` directly so the model is loaded once
-    and reused across multiple conversions.
 
-    ``f0_method`` and ``embedder_model`` default to ``None``, which means
-    "inherit from ``config``". Pass a value explicitly to override.
+class RVClass:
+    """Simple RVC inference interface. The model is loaded once and reused.
+
+        from rvc import Config, RVClass
+
+        config = Config(embedder_model="contentvec_base", f0_method="rmvpe")
+
+        with RVClass(config, "model.pth") as rvc:
+            rvc.run("in.wav", "out.wav", pitch=12)   # one file
+            rvc.run("./audio_folder", pitch=12)      # whole folder
+
+    Every option in ``DEFAULT_OPTIONS`` can be passed as a keyword argument.
+    ``f0_method`` and ``embedder_model`` are taken from ``config`` unless you
+    override them for a single call, e.g. ``rvc.run("in.wav", f0_method="crepe-large")``.
     """
-    # Fall back to Config's values if not explicitly overridden
-    f0_method = f0_method or config.f0_method
-    embedder_model = embedder_model or config.embedder_model
 
-    rvc = RVClass(
-        config=config,
-        pth_path=pth_path,
-        sid=0,
-    )
+    def __init__(self, config, pth_path, sid=0, log_level=None):
+        if not pth_path or not os.path.isfile(pth_path) or not pth_path.endswith(".pth"):
+            raise FileNotFoundError(f"Please enter a valid model path (.pth): {pth_path!r}")
 
-    return rvc.run(
-        input_path=input_path,
-        output_path=output_path,
-        pitch=pitch,
-        filter_radius=filter_radius,
-        index_rate=index_rate,
-        volume_envelope=volume_envelope,
-        protect=protect,
-        hop_length=hop_length,
-        f0_method=f0_method,
-        index_path=index_path,
-        export_format=export_format,
-        embedder_model=embedder_model,
-        resample_sr=resample_sr,
-        f0_autotune=f0_autotune,
-        f0_autotune_strength=f0_autotune_strength,
-        split_audio=split_audio,
-        clean_audio=clean_audio,
-        clean_strength=clean_strength,
-        formant_shifting=formant_shifting,
-        formant_qfrency=formant_qfrency,
-        formant_timbre=formant_timbre,
-        proposal_pitch=proposal_pitch,
-        proposal_pitch_threshold=proposal_pitch_threshold,
-    )
+        if log_level is not None:
+            from rvc.lib.logging import set_log_level
+            set_log_level(log_level)
+
+        from rvc.lib.logging import get_logger
+        self._logger = get_logger("RVClass")
+
+        self.config = config
+        self.pth_path = pth_path
+        self.sid = sid
+
+        self._logger.info(f"Loading voice model: {pth_path}")
+        self._converter = VoiceConverter(config, pth_path, sid)
+
+    def _options(self, options):
+        """Merge user options with the defaults and make sure the models exist."""
+        unknown = set(options) - set(DEFAULT_OPTIONS) - {"f0_method", "embedder_model"}
+        if unknown:
+            raise TypeError(f"Unknown option(s): {', '.join(sorted(unknown))}")
+
+        merged = {**DEFAULT_OPTIONS, **options}
+        merged["f0_method"] = options.get("f0_method") or self.config.f0_method
+        merged["embedder_model"] = options.get("embedder_model") or self.config.embedder_model
+
+        check_predictors(merged["f0_method"])
+        check_embedders(merged["embedder_model"])
+        return merged
+
+    def _convert_file(self, input_path, output_path, options):
+        self._logger.info(f"Converting '{input_path}' -> '{output_path}'")
+        if os.path.exists(output_path):
+            os.remove(output_path)
+        self._converter.convert_audio(
+            audio_input_path=input_path,
+            audio_output_path=output_path,
+            **options,
+        )
+
+    def convert(self, input_path, output_path="./output.wav", **options):
+        """Convert one audio file. Returns False if the input file is missing."""
+        if not os.path.isfile(input_path):
+            self._logger.warning(f"Input file not found: {input_path}")
+            return False
+
+        self._convert_file(input_path, output_path, self._options(options))
+        return True
+
+    def convert_batch(self, input_dir, **options):
+        """Convert every audio file in a folder.
+
+        Results are saved next to the originals as ``<name>_output.<format>``.
+        """
+        files = sorted(
+            f for f in os.listdir(input_dir)
+            if f.lower().endswith(_AUDIO_EXTS)
+            and not os.path.splitext(f)[0].endswith("_output")  # skip old results
+        )
+        if not files:
+            self._logger.warning("No audio files found.")
+            return False
+
+        options = self._options(options)
+        self._logger.info(f"Found {len(files)} audio files.")
+
+        for name in files:
+            output = os.path.splitext(name)[0] + f"_output.{options['export_format']}"
+            self._convert_file(
+                os.path.join(input_dir, name), os.path.join(input_dir, output), options
+            )
+
+        self._logger.info("Batch conversion complete.")
+        return True
+
+    def run(self, input_path, output_path="./output.wav", **options):
+        """Convert a file, or a whole folder if ``input_path`` is a directory."""
+        if os.path.isdir(input_path):
+            return self.convert_batch(input_path, **options)
+        return self.convert(input_path, output_path, **options)
+
+    def cleanup(self):
+        """Release GPU memory."""
+        self._converter.cleanup()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.cleanup()
+        return False
 
 
-# Backwards-compatible alias: README / DOCUMENTATION / Colab notebook
-# import `run_inference_script` — keep both names pointing at the same callable.
+def infer_main(config, pth_path=None, input_path=None, output_path="./output.wav", sid=0, **options):
+    """One-shot conversion (loads the model on every call).
+
+    Kept for backwards compatibility. For several files, use :class:`RVClass`.
+    """
+    with RVClass(config, pth_path, sid) as rvc:
+        return rvc.run(input_path, output_path, **options)
+
+
+# Alias used by the README and older scripts.
 run_inference_script = infer_main
 
 
@@ -465,7 +259,7 @@ class VoiceConverter:
                         f0_up_key=pitch,
                         f0_method=f0_method,
                         file_index=(
-                            index_path.strip().strip('"').strip("\n").strip('"').strip().replace("trained", "added")
+                            (index_path or "").strip().strip('"').strip("\n").strip('"').strip().replace("trained", "added")
                         ),
                         index_rate=index_rate,
                         pitch_guidance=self.use_f0,
